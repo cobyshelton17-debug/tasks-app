@@ -90,27 +90,45 @@ tasksRouter.post("/lists/:id/tasks", validateBody(createTaskSchema), async (req,
     const data = req.body as z.infer<typeof createTaskSchema>;
     await assertAssigneeIsMember(listId, data.assigneeId);
 
-    const [maxTask, creatorMembership] = await Promise.all([
-      prisma.task.aggregate({ where: { listId }, _max: { position: true } }),
-      prisma.listMember.findUnique({
-        where: { listId_userId: { listId, userId: user.id } },
-      }),
-    ]);
+    const creatorMembership = await prisma.listMember.findUnique({
+      where: { listId_userId: { listId, userId: user.id } },
+    });
 
     if (!creatorMembership) throw badRequest("You are not a member of this list");
 
-    const task = await prisma.task.create({
-      data: {
-        listId,
-        title: data.title,
-        description: data.description ?? null,
-        status: data.status ?? "TODO",
-        dueDate: data.dueDate ?? null,
-        assigneeId: data.assigneeId ?? null,
-        position: (maxTask._max?.position ?? -1) + 1,
-        createdById: user.id,
-      },
-      include: taskInclude,
+    const status = data.status ?? "TODO";
+    const task = await prisma.$transaction(async (tx) => {
+      if (status === "DONE") {
+        const maxTask = await tx.task.aggregate({ where: { listId }, _max: { position: true } });
+        return tx.task.create({
+          data: {
+            listId,
+            title: data.title,
+            description: data.description ?? null,
+            status,
+            dueDate: data.dueDate ?? null,
+            assigneeId: data.assigneeId ?? null,
+            position: (maxTask._max?.position ?? -1) + 1,
+            createdById: user.id,
+          },
+          include: taskInclude,
+        });
+      }
+
+      await tx.task.updateMany({ where: { listId }, data: { position: { increment: 1 } } });
+      return tx.task.create({
+        data: {
+          listId,
+          title: data.title,
+          description: data.description ?? null,
+          status,
+          dueDate: data.dueDate ?? null,
+          assigneeId: data.assigneeId ?? null,
+          position: 0,
+          createdById: user.id,
+        },
+        include: taskInclude,
+      });
     });
 
     await notifyListActivity(listId, { id: user.id, name: user.name });
@@ -159,18 +177,47 @@ tasksRouter.patch("/tasks/:id", validateBody(updateTaskSchema), async (req, res,
     const data = req.body as z.infer<typeof updateTaskSchema>;
     await assertAssigneeIsMember(existing.listId, data.assigneeId);
 
-    const task = await prisma.task.update({
-      where: { id: existing.id },
-      data: {
-        ...(data.title !== undefined ? { title: data.title } : {}),
-        ...(data.description !== undefined ? { description: data.description } : {}),
-        ...(data.status !== undefined ? { status: data.status } : {}),
-        ...(data.dueDate !== undefined ? { dueDate: data.dueDate } : {}),
-        ...(data.assigneeId !== undefined ? { assigneeId: data.assigneeId } : {}),
-        ...(data.position !== undefined ? { position: data.position } : {}),
-      },
-      include: taskInclude,
-    });
+    const updateData = {
+      ...(data.title !== undefined ? { title: data.title } : {}),
+      ...(data.description !== undefined ? { description: data.description } : {}),
+      ...(data.status !== undefined ? { status: data.status } : {}),
+      ...(data.dueDate !== undefined ? { dueDate: data.dueDate } : {}),
+      ...(data.assigneeId !== undefined ? { assigneeId: data.assigneeId } : {}),
+      ...(data.position !== undefined ? { position: data.position } : {}),
+    };
+
+    const moveTo =
+      existing.status !== "DONE" && data.status === "DONE"
+        ? "bottom"
+        : existing.status === "DONE" && data.status !== undefined && data.status !== "DONE"
+          ? "top"
+          : null;
+
+    const task = moveTo
+      ? await prisma.$transaction(async (tx) => {
+          const tasks = await tx.task.findMany({
+            where: { listId: existing.listId },
+            select: { id: true },
+            orderBy: [{ position: "asc" }, { id: "asc" }],
+          });
+          const ids = tasks.map((t) => t.id).filter((id) => id !== existing.id);
+          if (moveTo === "top") ids.unshift(existing.id);
+          else ids.push(existing.id);
+
+          for (const [index, id] of ids.entries()) {
+            await tx.task.update({
+              where: { id },
+              data: id === existing.id ? { ...updateData, position: index } : { position: index },
+            });
+          }
+
+          return tx.task.findUniqueOrThrow({ where: { id: existing.id }, include: taskInclude });
+        })
+      : await prisma.task.update({
+          where: { id: existing.id },
+          data: updateData,
+          include: taskInclude,
+        });
 
     await notifyListActivity(existing.listId, { id: user.id, name: user.name });
 

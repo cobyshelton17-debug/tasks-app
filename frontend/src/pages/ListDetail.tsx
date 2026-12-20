@@ -81,11 +81,16 @@ export default function ListDetail() {
 
   async function toggleTask(task: Task) {
     const status = task.status === "DONE" ? "TODO" : "DONE";
-    setList((prev) =>
-      prev
-        ? { ...prev, tasks: prev.tasks.map((t) => (t.id === task.id ? { ...t, status } : t)) }
-        : prev,
-    );
+    setList((prev) => {
+      if (!prev) return prev;
+      const moved: Task = { ...task, status };
+      const rest = prev.tasks.filter((t) => t.id !== task.id);
+      const tasks = status === "DONE" ? [...rest, moved] : [moved, ...rest];
+      return {
+        ...prev,
+        tasks: tasks.map((t, position) => ({ ...t, position })),
+      };
+    });
     try {
       await api.updateTask(task.id, { status });
     } catch (err) {

@@ -28,7 +28,7 @@ describe("tasks", () => {
       .expect(200);
   }
 
-  it("creates a task and assigns incrementing positions", async () => {
+  it("creates new tasks at the top and shifts existing positions", async () => {
     const first = await request(app)
       .post(`/api/lists/${listId}/tasks`)
       .set(auth(alice))
@@ -42,7 +42,124 @@ describe("tasks", () => {
       .set(auth(alice))
       .send({ title: "Second" })
       .expect(201);
-    expect(second.body.position).toBe(1);
+    expect(second.body.position).toBe(0);
+
+    const list = await request(app)
+      .get(`/api/lists/${listId}/tasks`)
+      .set(auth(alice))
+      .expect(200);
+    expect(list.body.map((t: { title: string }) => t.title)).toEqual(["Second", "First"]);
+    expect(list.body.map((t: { position: number }) => t.position)).toEqual([0, 1]);
+  });
+
+  it("creates tasks with status DONE at the bottom", async () => {
+    await request(app)
+      .post(`/api/lists/${listId}/tasks`)
+      .set(auth(alice))
+      .send({ title: "Active" })
+      .expect(201);
+    const done = await request(app)
+      .post(`/api/lists/${listId}/tasks`)
+      .set(auth(alice))
+      .send({ title: "Finished", status: "DONE" })
+      .expect(201);
+
+    const list = await request(app)
+      .get(`/api/lists/${listId}/tasks`)
+      .set(auth(alice))
+      .expect(200);
+    expect(list.body.map((t: { title: string }) => t.title)).toEqual(["Active", "Finished"]);
+    expect(done.body.position).toBe(1);
+  });
+
+  it("moves a task to the bottom when marked done and back to the top when unchecked", async () => {
+    for (const title of ["One", "Two", "Three"]) {
+      await request(app)
+        .post(`/api/lists/${listId}/tasks`)
+        .set(auth(alice))
+        .send({ title })
+        .expect(201);
+    }
+    const initial = await request(app)
+      .get(`/api/lists/${listId}/tasks`)
+      .set(auth(alice))
+      .expect(200);
+    expect(initial.body.map((t: { title: string }) => t.title)).toEqual([
+      "Three",
+      "Two",
+      "One",
+    ]);
+    const three = initial.body.find((t: { title: string }) => t.title === "Three");
+
+    const checked = await request(app)
+      .patch(`/api/tasks/${three.id}`)
+      .set(auth(alice))
+      .send({ status: "DONE" })
+      .expect(200);
+    expect(checked.body.status).toBe("DONE");
+    expect(checked.body.position).toBe(2);
+
+    const afterCheck = await request(app)
+      .get(`/api/lists/${listId}/tasks`)
+      .set(auth(alice))
+      .expect(200);
+    expect(afterCheck.body.map((t: { title: string }) => t.title)).toEqual([
+      "Two",
+      "One",
+      "Three",
+    ]);
+    expect(afterCheck.body.map((t: { position: number }) => t.position)).toEqual([0, 1, 2]);
+
+    const unchecked = await request(app)
+      .patch(`/api/tasks/${three.id}`)
+      .set(auth(alice))
+      .send({ status: "TODO" })
+      .expect(200);
+    expect(unchecked.body.position).toBe(0);
+
+    const afterUncheck = await request(app)
+      .get(`/api/lists/${listId}/tasks`)
+      .set(auth(alice))
+      .expect(200);
+    expect(afterUncheck.body.map((t: { title: string }) => t.title)).toEqual([
+      "Three",
+      "Two",
+      "One",
+    ]);
+    expect(afterUncheck.body.map((t: { position: number }) => t.position)).toEqual([0, 1, 2]);
+  });
+
+  it("keeps task order for status changes that do not involve DONE", async () => {
+    for (const title of ["One", "Two"]) {
+      await request(app)
+        .post(`/api/lists/${listId}/tasks`)
+        .set(auth(alice))
+        .send({ title })
+        .expect(201);
+    }
+    const initial = await request(app)
+      .get(`/api/lists/${listId}/tasks`)
+      .set(auth(alice))
+      .expect(200);
+    const two = initial.body.find((t: { title: string }) => t.title === "Two");
+
+    await request(app)
+      .patch(`/api/tasks/${two.id}`)
+      .set(auth(alice))
+      .send({ status: "IN_PROGRESS" })
+      .expect(200);
+    await request(app)
+      .patch(`/api/tasks/${two.id}`)
+      .set(auth(alice))
+      .send({ status: "TODO" })
+      .expect(200);
+
+    const final = await request(app)
+      .get(`/api/lists/${listId}/tasks`)
+      .set(auth(alice))
+      .expect(200);
+    expect(final.body.map((t: { title: string }) => t.title)).toEqual(["Two", "One"]);
+    expect(final.body.map((t: { position: number }) => t.position)).toEqual([0, 1]);
   });
 
   it("rejects an empty title", async () => {
