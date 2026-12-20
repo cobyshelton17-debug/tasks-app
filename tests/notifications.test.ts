@@ -48,6 +48,10 @@ function payloadOf(call: number) {
   return typeof body === "string" ? JSON.parse(body) : body;
 }
 
+async function clearThrottle(listId: string, userId: string) {
+  await prisma.notificationThrottle.deleteMany({ where: { listId, userId } });
+}
+
 describe("push notifications", () => {
   let alice: TestUser;
   let bob: TestUser;
@@ -89,6 +93,160 @@ describe("push notifications", () => {
 
     expect(sendNotification).toHaveBeenCalledTimes(1);
     expect(payloadOf(0).listId).toBe(list.id);
+    expect(payloadOf(0).title).toBe("Shared: Buy milk");
+    expect(payloadOf(0).body).toBe("Alice added a task");
+  });
+
+  it("describes task changes with the list and task preview", async () => {
+    const list = await createList(alice, "Today");
+    await subscribe(bob);
+    await addMember(alice, bob, list.id);
+    const created = await request(app)
+      .post(`/api/lists/${list.id}/tasks`)
+      .set(auth(alice))
+      .send({ title: "Do Kids Laundry" })
+      .expect(201);
+    sendNotification.mockClear();
+    await clearThrottle(list.id, bob.id);
+
+    await request(app)
+      .patch(`/api/tasks/${created.body.id}`)
+      .set(auth(alice))
+      .send({ status: "DONE" })
+      .expect(200);
+    expect(payloadOf(0).title).toBe("Today: Do Kids Laundry");
+    expect(payloadOf(0).body).toBe("Alice completed a task");
+
+    sendNotification.mockClear();
+    await clearThrottle(list.id, bob.id);
+    await request(app)
+      .patch(`/api/tasks/${created.body.id}`)
+      .set(auth(alice))
+      .send({ status: "TODO" })
+      .expect(200);
+    expect(payloadOf(0).body).toBe("Alice reopened a task");
+
+    sendNotification.mockClear();
+    await clearThrottle(list.id, bob.id);
+    await request(app)
+      .patch(`/api/tasks/${created.body.id}`)
+      .set(auth(alice))
+      .send({ status: "IN_PROGRESS" })
+      .expect(200);
+    expect(payloadOf(0).body).toBe("Alice started a task");
+
+    sendNotification.mockClear();
+    await clearThrottle(list.id, bob.id);
+    await request(app)
+      .patch(`/api/tasks/${created.body.id}`)
+      .set(auth(alice))
+      .send({ title: "Fold Laundry" })
+      .expect(200);
+    expect(payloadOf(0).title).toBe("Today: Fold Laundry");
+    expect(payloadOf(0).body).toBe("Alice edited a task");
+
+    sendNotification.mockClear();
+    await clearThrottle(list.id, bob.id);
+    await request(app)
+      .delete(`/api/tasks/${created.body.id}`)
+      .set(auth(alice))
+      .expect(204);
+    expect(payloadOf(0).title).toBe("Today: Fold Laundry");
+    expect(payloadOf(0).body).toBe("Alice deleted a task");
+  });
+
+  it("truncates long task previews to 80 characters", async () => {
+    const list = await createList(alice, "Today");
+    await subscribe(bob);
+    await addMember(alice, bob, list.id);
+    sendNotification.mockClear();
+
+    const longTitle = `${"A".repeat(60)}\n${"B".repeat(60)}`;
+    await request(app)
+      .post(`/api/lists/${list.id}/tasks`)
+      .set(auth(alice))
+      .send({ title: longTitle })
+      .expect(201);
+
+    const preview = `${"A".repeat(60)} ${"B".repeat(18)}…`;
+    expect(payloadOf(0).title).toBe(`Today: ${preview}`);
+    expect(payloadOf(0).body).toBe("Alice added a task");
+  });
+
+  it("describes task reordering with the list name", async () => {
+    const list = await createList(alice, "Shared");
+    await subscribe(bob);
+    await addMember(alice, bob, list.id);
+    const first = await request(app)
+      .post(`/api/lists/${list.id}/tasks`)
+      .set(auth(alice))
+      .send({ title: "One" })
+      .expect(201);
+    const second = await request(app)
+      .post(`/api/lists/${list.id}/tasks`)
+      .set(auth(alice))
+      .send({ title: "Two" })
+      .expect(201);
+    sendNotification.mockClear();
+    await clearThrottle(list.id, bob.id);
+
+    await request(app)
+      .patch(`/api/lists/${list.id}/tasks/reorder`)
+      .set(auth(alice))
+      .send({ order: [first.body.id, second.body.id] })
+      .expect(204);
+
+    expect(sendNotification).toHaveBeenCalledTimes(1);
+    expect(payloadOf(0).title).toBe("Shared");
+    expect(payloadOf(0).body).toBe("Alice reordered tasks");
+  });
+
+  it("describes joining, renaming and leaving", async () => {
+    const list = await createList(alice, "Shared");
+    await subscribe(alice);
+    await addMember(alice, bob, list.id);
+    expect(payloadOf(0).title).toBe("Shared");
+    expect(payloadOf(0).body).toBe("Bob joined the list");
+
+    await subscribe(bob);
+    sendNotification.mockClear();
+    await clearThrottle(list.id, alice.id);
+    await clearThrottle(list.id, bob.id);
+    await request(app)
+      .patch(`/api/lists/${list.id}`)
+      .set(auth(alice))
+      .send({ name: "Errands" })
+      .expect(200);
+    expect(payloadOf(0).title).toBe("Errands");
+    expect(payloadOf(0).body).toBe("Alice renamed the list from “Shared” to “Errands”");
+
+    sendNotification.mockClear();
+    await clearThrottle(list.id, alice.id);
+    await request(app)
+      .post(`/api/lists/${list.id}/members/leave`)
+      .set(auth(bob))
+      .expect(204);
+    expect(payloadOf(0).title).toBe("Errands");
+    expect(payloadOf(0).body).toBe("Bob left the list");
+  });
+
+  it("describes a member being removed", async () => {
+    const list = await createList(alice, "Shared");
+    const carol = await registerUser({ email: "carol@example.com", name: "Carol" });
+    await subscribe(carol);
+    await addMember(alice, bob, list.id);
+    await addMember(alice, carol, list.id);
+    sendNotification.mockClear();
+    await clearThrottle(list.id, carol.id);
+
+    await request(app)
+      .delete(`/api/lists/${list.id}/members/${bob.id}`)
+      .set(auth(alice))
+      .expect(204);
+
+    expect(sendNotification).toHaveBeenCalledTimes(1);
+    expect(payloadOf(0).title).toBe("Shared");
+    expect(payloadOf(0).body).toBe("Alice removed Bob from the list");
   });
 
   it("throttles repeated activity into a single notification per list", async () => {

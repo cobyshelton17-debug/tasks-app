@@ -147,6 +147,11 @@ listsRouter.patch("/:id", validateBody(updateListSchema), async (req, res, next)
     const listId = param(req, "id");
     await requireListMember(listId, user.id);
     const { name } = req.body as z.infer<typeof updateListSchema>;
+    const existing = await prisma.taskList.findUnique({
+      where: { id: listId },
+      select: { name: true },
+    });
+    if (!existing) throw notFound("List not found");
 
     const list = await prisma.taskList.update({
       where: { id: listId },
@@ -154,7 +159,11 @@ listsRouter.patch("/:id", validateBody(updateListSchema), async (req, res, next)
       include: listInclude,
     });
 
-    await notifyListActivity(listId, { id: user.id, name: user.name });
+    await notifyListActivity(
+      listId,
+      { id: user.id, name: user.name },
+      { action: `renamed the list from “${existing.name}” to “${name}”` },
+    );
 
     res.json(list);
   } catch (err) {
@@ -199,7 +208,11 @@ listsRouter.post("/:id/members/leave", async (req, res, next) => {
     }
 
     await prisma.listMember.delete({ where: { id: membership.id } });
-    await notifyListActivity(param(req, "id"), { id: user.id, name: user.name });
+    await notifyListActivity(
+      param(req, "id"),
+      { id: user.id, name: user.name },
+      { action: "left the list" },
+    );
     res.status(204).end();
   } catch (err) {
     next(err);
@@ -219,11 +232,16 @@ listsRouter.delete("/:id/members/:userId", async (req, res, next) => {
 
     const target = await prisma.listMember.findUnique({
       where: { listId_userId: { listId, userId: targetUserId } },
+      include: { user: { select: { name: true } } },
     });
     if (!target) throw notFound("That user is not a member of this list");
 
     await prisma.listMember.delete({ where: { id: target.id } });
-    await notifyListActivity(listId, { id: user.id, name: user.name });
+    await notifyListActivity(
+      listId,
+      { id: user.id, name: user.name },
+      { action: `removed ${target.user.name} from the list` },
+    );
     res.status(204).end();
   } catch (err) {
     next(err);

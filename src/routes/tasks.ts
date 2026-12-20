@@ -131,7 +131,11 @@ tasksRouter.post("/lists/:id/tasks", validateBody(createTaskSchema), async (req,
       });
     });
 
-    await notifyListActivity(listId, { id: user.id, name: user.name });
+    await notifyListActivity(
+      listId,
+      { id: user.id, name: user.name },
+      { preview: task.title, action: "added a task" },
+    );
 
     res.status(201).json(task);
   } catch (err) {
@@ -161,7 +165,11 @@ tasksRouter.patch("/lists/:id/tasks/reorder", validateBody(reorderSchema), async
       ),
     );
 
-    await notifyListActivity(listId, { id: user.id, name: user.name });
+    await notifyListActivity(
+      listId,
+      { id: user.id, name: user.name },
+      { action: "reordered tasks" },
+    );
 
     res.status(204).end();
   } catch (err) {
@@ -219,7 +227,24 @@ tasksRouter.patch("/tasks/:id", validateBody(updateTaskSchema), async (req, res,
           include: taskInclude,
         });
 
-    await notifyListActivity(existing.listId, { id: user.id, name: user.name });
+    let action: string;
+    if (existing.status !== "DONE" && task.status === "DONE") {
+      action = "completed a task";
+    } else if (existing.status === "DONE" && task.status !== "DONE") {
+      action = "reopened a task";
+    } else if (existing.status !== "IN_PROGRESS" && task.status === "IN_PROGRESS") {
+      action = "started a task";
+    } else if (data.title !== undefined && data.title !== existing.title) {
+      action = "edited a task";
+    } else {
+      action = "updated a task";
+    }
+
+    await notifyListActivity(
+      existing.listId,
+      { id: user.id, name: user.name },
+      { preview: task.title, action },
+    );
 
     res.json(task);
   } catch (err) {
@@ -232,7 +257,11 @@ tasksRouter.delete("/tasks/:id", async (req, res, next) => {
     const user = assertAuth(req);
     const existing = await loadTaskForUser(param(req, "id"), user.id);
     await prisma.task.delete({ where: { id: existing.id } });
-    await notifyListActivity(existing.listId, { id: user.id, name: user.name });
+    await notifyListActivity(
+      existing.listId,
+      { id: user.id, name: user.name },
+      { preview: existing.title, action: "deleted a task" },
+    );
     res.status(204).end();
   } catch (err) {
     next(err);

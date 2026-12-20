@@ -31,6 +31,9 @@ export default function Dashboard() {
 
   const [pushReady, setPushReady] = useState(false);
   const [pushOn, setPushOn] = useState(false);
+  const [notifOpen, setNotifOpen] = useState(false);
+  const [notifBusy, setNotifBusy] = useState(false);
+  const [notifError, setNotifError] = useState<string | null>(null);
 
   useEffect(() => {
     if (pushSupport() !== "ready") return;
@@ -47,6 +50,9 @@ export default function Dashboard() {
   }, []);
 
   async function togglePush() {
+    if (notifBusy) return;
+    setNotifBusy(true);
+    setNotifError(null);
     try {
       if (pushOn) {
         await disablePush();
@@ -56,7 +62,9 @@ export default function Dashboard() {
         setPushOn(true);
       }
     } catch (err) {
-      setLoadError(err instanceof Error ? err.message : "Could not update notifications");
+      setNotifError(err instanceof Error ? err.message : "Could not update notifications");
+    } finally {
+      setNotifBusy(false);
     }
   }
 
@@ -173,8 +181,11 @@ export default function Dashboard() {
             {pushReady && (
               <button
                 type="button"
-                aria-label={pushOn ? "Disable notifications" : "Enable notifications"}
-                onClick={togglePush}
+                aria-label="Notification settings"
+                onClick={() => {
+                  setNotifError(null);
+                  setNotifOpen(true);
+                }}
                 className="rounded-full p-2.5 text-slate-400 hover:bg-white/10 hover:text-white"
               >
                 {pushOn ? <BellIcon /> : <BellOffIcon />}
@@ -402,6 +413,40 @@ export default function Dashboard() {
             Cancel
           </SheetButton>
         </form>
+      </Sheet>
+
+      <Sheet
+        open={notifOpen}
+        onClose={() => setNotifOpen(false)}
+        title="Notifications"
+      >
+        <p className="mb-3 text-sm text-slate-600">
+          Get notified when other people change your shared lists. This setting applies to this
+          device.
+        </p>
+        <div className="mb-3 flex items-center justify-between rounded-2xl bg-slate-50 px-4 py-3 text-sm">
+          <span className="font-medium text-slate-800">Push notifications</span>
+          <span className={`font-semibold ${pushOn ? "text-green-600" : "text-slate-500"}`}>
+            {pushOn ? "On" : "Off"}
+          </span>
+        </div>
+        {notifError && (
+          <div className="mb-3 rounded-2xl bg-red-50 px-4 py-3 text-sm text-red-600">
+            {notifError}
+          </div>
+        )}
+        <SheetButton onClick={togglePush} disabled={notifBusy}>
+          {pushOn ? <BellOffIcon className="h-5 w-5" /> : <BellIcon className="h-5 w-5" />}
+          {notifBusy
+            ? "Updating…"
+            : pushOn
+              ? "Turn off notifications"
+              : "Turn on notifications"}
+        </SheetButton>
+        <SheetButton variant="muted" onClick={() => setNotifOpen(false)}>
+          <CheckIcon className="h-5 w-5" />
+          Done
+        </SheetButton>
       </Sheet>
 
       {collabWith && (

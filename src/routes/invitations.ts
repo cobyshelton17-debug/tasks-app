@@ -128,7 +128,11 @@ invitationsRouter.post("/invitations/:id/accept", async (req, res, next) => {
       }),
     ]);
 
-    await notifyListActivity(invitation.listId, { id: user.id, name: user.name });
+    await notifyListActivity(
+      invitation.listId,
+      { id: user.id, name: user.name },
+      { action: "joined the list" },
+    );
 
     res.json({ ...updated, list: invitation.list, inviter: invitation.inviter });
   } catch (err) {

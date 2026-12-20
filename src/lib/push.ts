@@ -63,6 +63,19 @@ export interface Actor {
   name: string;
 }
 
+export interface ListActivity {
+  preview?: string;
+  action: string;
+}
+
+const PREVIEW_MAX = 80;
+
+function truncatePreview(text: string): string {
+  const normalized = text.replace(/\s+/g, " ").trim();
+  if (normalized.length <= PREVIEW_MAX) return normalized;
+  return `${normalized.slice(0, PREVIEW_MAX - 1).trimEnd()}…`;
+}
+
 async function claimThrottle(
   listId: string,
   userId: string,
@@ -81,7 +94,11 @@ async function claimThrottle(
   return rows.length > 0;
 }
 
-export async function notifyListActivity(listId: string, actor: Actor): Promise<void> {
+export async function notifyListActivity(
+  listId: string,
+  actor: Actor,
+  activity: ListActivity,
+): Promise<void> {
   try {
     const list = await prisma.taskList.findUnique({
       where: { id: listId },
@@ -104,13 +121,16 @@ export async function notifyListActivity(listId: string, actor: Actor): Promise<
     if (subscribers.length === 0) return;
     if (!ensureVapid()) return;
 
+    const preview = activity.preview ? truncatePreview(activity.preview) : "";
+    const title = preview ? `${list.name}: ${preview}` : list.name;
+
     const now = new Date();
     for (const { userId } of subscribers) {
       const shouldSend = await claimThrottle(listId, userId, now, config.notifyThrottleMs);
       if (!shouldSend) continue;
       await sendToUser(userId, {
-        title: list.name,
-        body: `${actor.name} updated the list`,
+        title,
+        body: `${actor.name} ${activity.action}`,
         url: `/lists/${listId}`,
         listId,
       });
